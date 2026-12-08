@@ -127,7 +127,7 @@ extension _ExtensionsApiHandler on Never {
 
     final devtoolsOptionsFileUriString =
         queryParams[ExtensionsApi.devtoolsOptionsUriPropertyName]!;
-    final devtoolsOptionsFileUri = Uri.parse(devtoolsOptionsFileUriString);
+    final devtoolsOptionsFileUri = Uri.tryParse(devtoolsOptionsFileUriString);
 
     // Validate that the URI is a local file URI whose file name is exactly
     // 'devtools_options.yaml'. Accepting arbitrary URIs from the query string
@@ -137,7 +137,9 @@ extension _ExtensionsApiHandler on Never {
     // separators, so the check holds for Windows file URIs as well. Requiring
     // an empty host rejects UNC paths (e.g. `file://server/share/...`) and
     // keeps `toFilePath()` from throwing on a non-local authority.
-    final isFileUri = isValidLocalFileUri(devtoolsOptionsFileUri);
+    final isFileUri =
+        devtoolsOptionsFileUri != null &&
+        isValidLocalFileUri(devtoolsOptionsFileUri);
     final fileName = isFileUri
         ? p.basename(devtoolsOptionsFileUri.toFilePath())
         : '';
@@ -148,7 +150,7 @@ extension _ExtensionsApiHandler on Never {
       );
     }
 
-    final requestedOptionsPath = _resolveOptionsFilePath(
+    final requestedOptionsPath = DevToolsOptions.resolveOptionsFilePath(
       devtoolsOptionsFileUri,
     );
 
@@ -164,13 +166,13 @@ extension _ExtensionsApiHandler on Never {
           if (uri == null) return false;
           if (isValidLocalFileUri(uri)) {
             // If these are equal, there's no need to call
-            // _resolveOptionsFilePath again, so return early.
+            // DevToolsOptions.resolveOptionsFilePath again, so return early.
             final servedPathUnresolved = p.normalize(uri.toFilePath());
             if (p.equals(servedPathUnresolved, requestedOptionsPath)) {
               return true;
             }
           }
-          final servedPath = _resolveOptionsFilePath(uri);
+          final servedPath = DevToolsOptions.resolveOptionsFilePath(uri);
           return servedPath != null &&
               p.equals(servedPath, requestedOptionsPath);
         });
@@ -189,11 +191,18 @@ extension _ExtensionsApiHandler on Never {
 
     final activate = queryParams[ExtensionsApi.enabledStatePropertyName];
     if (activate != null) {
+      final enable = bool.tryParse(activate);
+      if (enable == null) {
+        return api.badRequest(
+          'Invalid ${ExtensionsApi.enabledStatePropertyName} value: '
+          "'$activate'. Expected 'true' or 'false'.",
+        );
+      }
       final newState = ServerApi._devToolsOptions.setExtensionEnabledState(
         devtoolsOptionsUri: optionsFileUri,
         extensionName: extensionName,
         packageName: extensionPackage,
-        enable: bool.parse(activate),
+        enable: enable,
       );
       return ServerApi._encodeResponse(newState.name, api: api);
     }
@@ -204,30 +213,5 @@ extension _ExtensionsApiHandler on Never {
           packageName: extensionPackage,
         );
     return ServerApi._encodeResponse(activationState.name, api: api);
-  }
-
-  /// Resolves symbolic links on the parent directory of [uri] to return the
-  /// absolute path to `devtools_options.yaml`.
-  ///
-  /// Returns the actual file path to `devtools_options.yaml`, or `null` if
-  /// [uri] is not a local `file:` URI, its parent directory does not exist, or
-  /// the `devtools_options.yaml` file itself is a symbolic link.
-  static String? _resolveOptionsFilePath(Uri uri) {
-    if (!isValidLocalFileUri(uri)) return null;
-
-    final filePath = p.normalize(uri.toFilePath());
-    if (p.basename(filePath) != devtoolsOptionsFileName) return null;
-
-    final parentDir = Directory(p.dirname(filePath));
-    if (!parentDir.existsSync()) return null;
-
-    try {
-      final resolvedParent = p.normalize(parentDir.resolveSymbolicLinksSync());
-      final resolvedFilePath = p.join(resolvedParent, devtoolsOptionsFileName);
-      if (FileSystemEntity.isLinkSync(resolvedFilePath)) return null;
-      return resolvedFilePath;
-    } on FileSystemException {
-      return null;
-    }
   }
 }

@@ -236,5 +236,180 @@ extensions:
         expect(brokenTargetFile.existsSync(), isFalse);
       },
     );
+
+    test(
+      'createIfAbsent: false returns none without creating options file',
+      () {
+        expect(tmpDir.listSync(), isEmpty);
+        expect(
+          options.lookupExtensionEnabledState(
+            devtoolsOptionsUri: optionsUri,
+            extensionName: 'foo',
+            createIfAbsent: false,
+          ),
+          ExtensionEnabledState.none,
+        );
+        expect(File.fromUri(optionsUri).existsSync(), isFalse);
+        expect(tmpDir.listSync(), isEmpty);
+      },
+    );
+
+    test('createIfAbsent: false still returns error for missing parent or '
+        'symlink', () {
+      final missingParentUri = Uri.file(
+        p.join(tmpDir.path, 'does_not_exist', devtoolsOptionsFileName),
+      );
+      expect(
+        options.lookupExtensionEnabledState(
+          devtoolsOptionsUri: missingParentUri,
+          extensionName: 'foo',
+          createIfAbsent: false,
+        ),
+        ExtensionEnabledState.error,
+      );
+
+      final targetFile = File(p.join(tmpDir.path, 'target.yaml'))
+        ..writeAsStringSync('extensions:\n  - foo: true\n');
+      Link(
+        p.join(tmpDir.path, devtoolsOptionsFileName),
+      ).createSync(targetFile.path);
+      expect(
+        options.lookupExtensionEnabledState(
+          devtoolsOptionsUri: optionsUri,
+          extensionName: 'foo',
+          createIfAbsent: false,
+        ),
+        ExtensionEnabledState.error,
+      );
+    });
+
+    test('fails closed with error on empty or malformed YAML', () {
+      final optionsFile = File.fromUri(optionsUri);
+      final malformedContents = <String, String>{
+        'empty file': '',
+        'comments only': '# just a comment\n',
+        'invalid yaml syntax': 'extensions: [unclosed',
+        'top-level list': '- foo: true\n',
+        'top-level scalar': 'true\n',
+        'non-list extensions': 'extensions: true\n',
+        'map extensions': 'extensions:\n  foo: true\n',
+        'non-map list item': 'extensions:\n  - foo\n',
+        'empty map list item': 'extensions:\n  - {}\n',
+        'multi-key map list item':
+            'extensions:\n  - foo: true\n    bar: false\n',
+      };
+
+      for (final entry in malformedContents.entries) {
+        optionsFile.writeAsStringSync(entry.value, flush: true);
+        expect(
+          options.lookupExtensionEnabledState(
+            devtoolsOptionsUri: optionsUri,
+            extensionName: 'foo',
+            createIfAbsent: false,
+          ),
+          ExtensionEnabledState.error,
+          reason: 'Expected error for ${entry.key} (createIfAbsent: false)',
+        );
+        expect(
+          options.lookupExtensionEnabledState(
+            devtoolsOptionsUri: optionsUri,
+            extensionName: 'foo',
+          ),
+          ExtensionEnabledState.error,
+          reason: 'Expected error for ${entry.key} (createIfAbsent: true)',
+        );
+        expect(
+          options.setExtensionEnabledState(
+            devtoolsOptionsUri: optionsUri,
+            extensionName: 'foo',
+            enable: true,
+          ),
+          ExtensionEnabledState.error,
+          reason: 'Expected setExtensionEnabledState error for ${entry.key}',
+        );
+      }
+    });
+
+    test('non-boolean extension value returns none (not enabled)', () {
+      File.fromUri(optionsUri).writeAsStringSync('''
+extensions:
+  - foo: "true"
+  - bar: 1
+  - baz:
+''', flush: true);
+      expect(
+        options.lookupExtensionEnabledState(
+          devtoolsOptionsUri: optionsUri,
+          extensionName: 'foo',
+          createIfAbsent: false,
+        ),
+        ExtensionEnabledState.none,
+      );
+      expect(
+        options.lookupExtensionEnabledState(
+          devtoolsOptionsUri: optionsUri,
+          extensionName: 'bar',
+          createIfAbsent: false,
+        ),
+        ExtensionEnabledState.none,
+      );
+      expect(
+        options.lookupExtensionEnabledState(
+          devtoolsOptionsUri: optionsUri,
+          extensionName: 'baz',
+          createIfAbsent: false,
+        ),
+        ExtensionEnabledState.none,
+      );
+    });
+
+    test('rejects invalid devtoolsOptionsUri and directory targets', () {
+      final invalidUris = [
+        Uri.parse('https://example.com/$devtoolsOptionsFileName'),
+        Uri.parse('file://remotehost/share/$devtoolsOptionsFileName'),
+        Uri.file(p.join(tmpDir.path, 'other.yaml')),
+        Uri.file(p.join(tmpDir.path, '$devtoolsOptionsFileName.bak')),
+        optionsUri.replace(query: 'a=1'),
+        optionsUri.replace(fragment: 'frag'),
+      ];
+
+      for (final uri in invalidUris) {
+        expect(
+          DevToolsOptions.resolveOptionsFilePath(uri),
+          isNull,
+          reason: 'Expected $uri to be rejected by resolveOptionsFilePath',
+        );
+        expect(
+          options.lookupExtensionEnabledState(
+            devtoolsOptionsUri: uri,
+            extensionName: 'foo',
+            createIfAbsent: false,
+          ),
+          ExtensionEnabledState.error,
+          reason: 'Expected $uri to return error',
+        );
+        expect(
+          options.setExtensionEnabledState(
+            devtoolsOptionsUri: uri,
+            extensionName: 'foo',
+            enable: true,
+          ),
+          ExtensionEnabledState.error,
+          reason: 'Expected setExtensionEnabledState($uri) to return error',
+        );
+      }
+
+      // A directory named devtools_options.yaml must also be rejected.
+      Directory.fromUri(optionsUri).createSync();
+      expect(DevToolsOptions.resolveOptionsFilePath(optionsUri), isNull);
+      expect(
+        options.lookupExtensionEnabledState(
+          devtoolsOptionsUri: optionsUri,
+          extensionName: 'foo',
+          createIfAbsent: false,
+        ),
+        ExtensionEnabledState.error,
+      );
+    });
   });
 }

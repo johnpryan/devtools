@@ -55,6 +55,97 @@ void main() {
           isNull,
         );
       });
+
+      test('rejects paths containing null bytes or cross-platform absolute '
+          'paths', () {
+        expect(fs.devToolsFileFromPath('file\x00.json'), isNull);
+        expect(fs.devToolsFileFromPath('/etc/passwd'), isNull);
+        expect(fs.devToolsFileFromPath(r'C:\Windows\win.ini'), isNull);
+      });
+    });
+
+    group('symlink containment', () {
+      test('rejects file symlink pointing outside DevTools directory', () {
+        final outsideFile = fs.file(
+          path.join(
+            fs.directory(FileSystemExtension.devToolsDir).parent.path,
+            'secret.json',
+          ),
+        )..writeAsStringSync('{"secret": true}');
+
+        fs
+            .directory(FileSystemExtension.devToolsDir)
+            .createSync(recursive: true);
+        fs
+            .link(path.join(FileSystemExtension.devToolsDir, 'escape.json'))
+            .createSync(outsideFile.path);
+
+        expect(fs.devToolsFileFromPath('escape.json'), isNull);
+        expect(fs.devToolsFileAsJson('escape.json'), isNull);
+      });
+
+      test('rejects directory symlink pointing outside DevTools directory', () {
+        final outsideDir = fs.directory(
+          path.join(
+            fs.directory(FileSystemExtension.devToolsDir).parent.path,
+            'outside_dir',
+          ),
+        )..createSync(recursive: true);
+        fs
+            .file(path.join(outsideDir.path, 'secret.json'))
+            .writeAsStringSync('{"secret": true}');
+
+        fs
+            .directory(FileSystemExtension.devToolsDir)
+            .createSync(recursive: true);
+        fs
+            .link(path.join(FileSystemExtension.devToolsDir, 'linked_dir'))
+            .createSync(outsideDir.path);
+
+        expect(
+          fs.devToolsFileFromPath(path.join('linked_dir', 'secret.json')),
+          isNull,
+        );
+        expect(
+          fs.devToolsFileAsJson(path.join('linked_dir', 'secret.json')),
+          isNull,
+        );
+      });
+
+      test('rejects broken and circular symlinks', () {
+        fs
+            .directory(FileSystemExtension.devToolsDir)
+            .createSync(recursive: true);
+        fs
+            .link(path.join(FileSystemExtension.devToolsDir, 'broken.json'))
+            .createSync(
+              path.join(FileSystemExtension.devToolsDir, 'missing.json'),
+            );
+        expect(fs.devToolsFileFromPath('broken.json'), isNull);
+
+        final loopA = path.join(FileSystemExtension.devToolsDir, 'loop_a.json');
+        final loopB = path.join(FileSystemExtension.devToolsDir, 'loop_b.json');
+        fs.link(loopA).createSync(loopB);
+        fs.link(loopB).createSync(loopA);
+        expect(fs.devToolsFileFromPath('loop_a.json'), isNull);
+      });
+
+      test('allows symlink pointing within DevTools directory', () {
+        final realFile =
+            fs.file(
+                path.join(FileSystemExtension.devToolsDir, 'sub', 'real.json'),
+              )
+              ..createSync(recursive: true)
+              ..writeAsStringSync('{"ok": true}');
+
+        fs
+            .link(path.join(FileSystemExtension.devToolsDir, 'alias.json'))
+            .createSync(realFile.path);
+
+        final resolved = fs.devToolsFileFromPath('alias.json');
+        expect(resolved, isNotNull);
+        expect(resolved!.path, realFile.path);
+      });
     });
 
     test('returns file when path is valid and file exists', () {

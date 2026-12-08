@@ -4,7 +4,6 @@
 
 import 'dart:io';
 
-import 'package:collection/collection.dart';
 import 'package:dtd/dtd.dart';
 import 'package:extension_discovery/extension_discovery.dart';
 import 'package:path/path.dart' as path;
@@ -12,6 +11,7 @@ import 'package:path/path.dart' as path;
 import '../common.dart';
 import '../utils/file_utils.dart';
 import 'constants.dart';
+import 'extension_enablement.dart';
 import 'extension_model.dart';
 
 /// The default location for the DevTools extension, relative to
@@ -33,19 +33,45 @@ class ExtensionsManager {
   /// [serveAvailableExtensions] is called.
   final devtoolsExtensions = <DevToolsExtensionConfig>[];
 
-  final _extensionLocationsByIdentifier = <String, String?>{};
+  /// Helper for reading extension enablement states from
+  /// `devtools_options.yaml` files.
+  final _devToolsOptions = DevToolsOptions();
+
+  /// Returns whether any discovered extension is registered with
+  /// [extensionIdentifier], regardless of its enabled state.
+  ///
+  /// Callers serving extension assets can use this alongside
+  /// [lookupLocationFor] to distinguish between a registered extension that is
+  /// currently disabled (e.g. `403 Forbidden`) and an unknown extension
+  /// (e.g. `404 Not Found`).
+  bool isExtensionRegistered(String extensionIdentifier) {
+    return devtoolsExtensions.any((e) => e.identifier == extensionIdentifier);
+  }
 
   /// Returns the absolute path of the assets for the extension with identifier
-  /// [extensionIdentifier].
+  /// [extensionIdentifier] if and only if a matching extension configuration is
+  /// currently enabled in its corresponding `devtools_options.yaml` file.
   ///
-  /// This caches values upon first request for faster lookup.
+  /// Enabled state is evaluated live (read-only, without creating missing
+  /// `devtools_options.yaml` files) for each matching [DevToolsExtensionConfig]
+  /// against its own [DevToolsExtensionConfig.devtoolsOptionsUri]. Returns
+  /// `null` if no matching extension is registered or enabled.
   String? lookupLocationFor(String extensionIdentifier) {
-    return _extensionLocationsByIdentifier.putIfAbsent(
-      extensionIdentifier,
-      () => devtoolsExtensions
-          .firstWhereOrNull((e) => e.identifier == extensionIdentifier)
-          ?.extensionAssetsPath,
-    );
+    for (final ext in devtoolsExtensions) {
+      if (ext.identifier != extensionIdentifier) continue;
+      final optionsUri = Uri.tryParse(ext.devtoolsOptionsUri);
+      if (optionsUri == null) continue;
+      final enabledState = _devToolsOptions.lookupExtensionEnabledState(
+        devtoolsOptionsUri: optionsUri,
+        extensionName: ext.name,
+        packageName: ext.packageName.isNotEmpty ? ext.packageName : null,
+        createIfAbsent: false,
+      );
+      if (enabledState == ExtensionEnabledState.enabled) {
+        return ext.extensionAssetsPath;
+      }
+    }
+    return null;
   }
 
   /// Serves any available DevTools extensions for the given
@@ -371,7 +397,6 @@ class ExtensionsManager {
   }
 
   void _clear() {
-    _extensionLocationsByIdentifier.clear();
     devtoolsExtensions.clear();
   }
 }

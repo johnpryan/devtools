@@ -63,12 +63,14 @@ class ServerApi {
     return request.url.path.startsWith(apiPrefix);
   }
 
-  /// Validates [request] to mitigate CSRF, DNS rebinding, and cross-origin
-  /// attacks before dispatching to any [ServerApi] handler.
+  /// Validates [request] to mitigate CSRF, DNS rebinding, cross-origin, and
+  /// direct extension-page API attacks before dispatching to any [ServerApi]
+  /// handler.
   ///
   /// When [disableOriginCheck] is `true`, `Host`, `Origin`, and
-  /// `Sec-Fetch-Site` validation is skipped, while HTTP method and
-  /// [devToolsRequestHeader] checks are still enforced.
+  /// `Sec-Fetch-Site` validation is skipped, while HTTP method,
+  /// [devToolsRequestHeader], and extension `Referer` checks are still
+  /// enforced.
   ///
   /// When [disableOriginCheck] is `false`, requests from loopback hosts/origins
   /// and any URI in [allowedOrigins] are accepted.
@@ -96,6 +98,26 @@ class ServerApi {
       final requestHeader = request.headers[devToolsRequestHeader];
       if (requestHeader == null || requestHeader.trim().isEmpty) {
         return api.forbidden('Missing $devToolsRequestHeader header');
+      }
+    }
+
+    final refererHeaders = request.headersAll[HttpHeaders.refererHeader];
+    if (refererHeaders != null && refererHeaders.length > 1) {
+      return api.forbidden('Invalid Referer header');
+    }
+    final refererHeader = request.headers[HttpHeaders.refererHeader];
+    if (refererHeader != null) {
+      final trimmedReferer = refererHeader.trim();
+      final refererUri = trimmedReferer.isEmpty
+          ? null
+          : Uri.tryParse(trimmedReferer);
+      if (refererUri == null) {
+        return api.forbidden('Invalid Referer header');
+      }
+      if (_isExtensionReferer(refererUri)) {
+        return api.forbidden(
+          'Requests from DevTools extensions are not allowed',
+        );
       }
     }
 
@@ -149,6 +171,14 @@ class ServerApi {
     }
 
     return null;
+  }
+
+  /// Returns whether [refererUri] refers to a DevTools extension page path
+  /// under `/devtools_extensions/`.
+  static bool _isExtensionReferer(Uri refererUri) {
+    return refererUri.normalizePath().pathSegments.any(
+      (segment) => segment.toLowerCase() == extensionRequestPath,
+    );
   }
 
   /// Extracts the host component from an HTTP `Host` header value, or returns
@@ -225,8 +255,8 @@ class ServerApi {
   /// To override an API call, pass in a subclass of [ServerApi].
   ///
   /// Set [disableOriginCheck] to `true` to bypass `Host`, `Origin`, and
-  /// `Sec-Fetch-Site` validation while still enforcing HTTP method and
-  /// [devToolsRequestHeader] checks.
+  /// `Sec-Fetch-Site` validation while still enforcing HTTP method,
+  /// [devToolsRequestHeader], and extension `Referer` checks.
   ///
   /// Pass [allowedOrigins] to permit requests from specific non-loopback
   /// origins (and their corresponding `Host` headers) in addition to loopback

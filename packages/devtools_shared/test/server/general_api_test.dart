@@ -456,6 +456,117 @@ void main() {
       );
 
       test(
+        'rejects requests whose Referer path is under /devtools_extensions/',
+        () async {
+          const extensionReferers = [
+            'http://127.0.0.1:9100/devtools_extensions/foo_1.0.0/index.html',
+            'http://127.0.0.1:9100/devtools_extensions/foo_1.0.0/index.html?uri=ws://127.0.0.1:8181/',
+            'http://localhost:9100/devtools_extensions/',
+            'http://localhost:9100/devtools_extensions',
+            'http://127.0.0.1:8181/authCode=/devtools/devtools_extensions/foo_1.0.0/index.html',
+            'http://localhost:9100/a/../devtools_extensions/foo_1.0.0/index.html',
+            'http://localhost:9100/devtools_extensions/foo_1.0.0/..',
+            'http://localhost:9100//devtools_extensions//foo_1.0.0/index.html',
+            'http://localhost:9100/%64evtools_extensions/foo_1.0.0/index.html',
+            'http://localhost:9100/DEVTOOLS_EXTENSIONS/foo_1.0.0/index.html',
+          ];
+
+          for (final referer in extensionReferers) {
+            final postResponse = await sendServerRequest(
+              headers: {HttpHeaders.refererHeader: referer},
+            );
+            expect(
+              postResponse.statusCode,
+              HttpStatus.forbidden,
+              reason: 'Expected POST with Referer "$referer" to be rejected',
+            );
+            expect(
+              await postResponse.readAsString(),
+              'Requests from DevTools extensions are not allowed',
+            );
+
+            final optionsResponse = await sendServerRequest(
+              method: 'OPTIONS',
+              headers: {HttpHeaders.refererHeader: referer},
+            );
+            expect(
+              optionsResponse.statusCode,
+              HttpStatus.forbidden,
+              reason: 'Expected OPTIONS with Referer "$referer" to be rejected',
+            );
+
+            final disabledOriginCheckResponse = await sendServerRequest(
+              headers: {HttpHeaders.refererHeader: referer},
+              disableOriginCheck: true,
+            );
+            expect(
+              disabledOriginCheckResponse.statusCode,
+              HttpStatus.forbidden,
+              reason:
+                  'Expected Referer "$referer" to be rejected even with '
+                  'disableOriginCheck: true',
+            );
+          }
+        },
+      );
+
+      test(
+        'rejects invalid or duplicate Referer headers with 403 Forbidden',
+        () async {
+          for (final invalidReferer in ['', '   ', 'http://[::1']) {
+            final response = await sendServerRequest(
+              headers: {HttpHeaders.refererHeader: invalidReferer},
+            );
+            expect(
+              response.statusCode,
+              HttpStatus.forbidden,
+              reason: 'Expected Referer "$invalidReferer" to be rejected',
+            );
+            expect(await response.readAsString(), 'Invalid Referer header');
+          }
+
+          final duplicateRefererResponse = await sendServerRequest(
+            headers: {
+              HttpHeaders.refererHeader: [
+                'http://localhost:9100/',
+                'http://localhost:9100/devtools_extensions/foo_1.0.0/index.html',
+              ],
+            },
+          );
+          expect(duplicateRefererResponse.statusCode, HttpStatus.forbidden);
+          expect(
+            await duplicateRefererResponse.readAsString(),
+            'Invalid Referer header',
+          );
+        },
+      );
+
+      test(
+        'accepts requests with legitimate DevTools app Referer headers',
+        () async {
+          const validReferers = [
+            'http://127.0.0.1:9100/',
+            'http://127.0.0.1:9100/inspector?uri=http://127.0.0.1:8181/',
+            'http://127.0.0.1:9100/provider_ext?uri=http://127.0.0.1:8181/',
+            'http://127.0.0.1:8181/authCode=/devtools/inspector',
+            'http://127.0.0.1:9100/inspector?from=/devtools_extensions/foo',
+            'http://127.0.0.1:9100/#devtools_extensions',
+          ];
+
+          for (final referer in validReferers) {
+            final response = await sendServerRequest(
+              headers: {HttpHeaders.refererHeader: referer},
+            );
+            expect(
+              response.statusCode,
+              HttpStatus.ok,
+              reason: 'Expected Referer "$referer" to be accepted',
+            );
+          }
+        },
+      );
+
+      test(
         'supports non-loopback hosts and origins via allowedOrigins',
         () async {
           final allowedOrigins = [

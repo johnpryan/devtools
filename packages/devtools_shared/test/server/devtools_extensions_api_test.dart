@@ -7,8 +7,8 @@ import 'dart:io';
 
 import 'package:collection/collection.dart';
 import 'package:devtools_shared/devtools_extensions.dart';
+import 'package:devtools_shared/devtools_extensions_io.dart';
 import 'package:devtools_shared/devtools_shared.dart';
-import 'package:devtools_shared/src/extensions/extension_manager.dart';
 import 'package:devtools_shared/src/server/server_api.dart';
 import 'package:dtd/dtd.dart';
 import 'package:path/path.dart' as p;
@@ -146,10 +146,47 @@ void main() {
         expect(spoofedExtension.version, '999.0.0');
         expect(spoofedExtension.identifier, 'bad_pkg-provider_999.0.0');
 
-        // Verify lookupLocationFor returns the respective paths without collision.
+        // Both extensions are registered, but neither is enabled yet.
+        expect(
+          extensionsManager.isExtensionRegistered(providerExtension.identifier),
+          isTrue,
+        );
+        expect(
+          extensionsManager.isExtensionRegistered(spoofedExtension.identifier),
+          isTrue,
+        );
+        expect(
+          extensionsManager.lookupLocationFor(providerExtension.identifier),
+          isNull,
+        );
+        expect(
+          extensionsManager.lookupLocationFor(spoofedExtension.identifier),
+          isNull,
+        );
+
+        // Enabling provider does not enable the spoofed extension.
+        final options = DevToolsOptions();
+        options.setExtensionEnabledState(
+          devtoolsOptionsUri: Uri.parse(providerExtension.devtoolsOptionsUri),
+          extensionName: providerExtension.name,
+          packageName: providerExtension.packageName,
+          enable: true,
+        );
         expect(
           extensionsManager.lookupLocationFor(providerExtension.identifier),
           providerExtension.extensionAssetsPath,
+        );
+        expect(
+          extensionsManager.lookupLocationFor(spoofedExtension.identifier),
+          isNull,
+        );
+
+        // Enabling spoofedExtension resolves to its own isolated assets path.
+        options.setExtensionEnabledState(
+          devtoolsOptionsUri: Uri.parse(spoofedExtension.devtoolsOptionsUri),
+          extensionName: spoofedExtension.name,
+          packageName: spoofedExtension.packageName,
+          enable: true,
         );
         expect(
           extensionsManager.lookupLocationFor(spoofedExtension.identifier),
@@ -683,6 +720,21 @@ void main() {
         );
         expect(registered!.extensionAssetsPath, canonicalBuildPath);
         expect(
+          extensionsManager.isExtensionRegistered(registered.identifier),
+          isTrue,
+        );
+        expect(
+          extensionsManager.lookupLocationFor(registered.identifier),
+          isNull,
+        );
+
+        DevToolsOptions().setExtensionEnabledState(
+          devtoolsOptionsUri: Uri.parse(registered.devtoolsOptionsUri),
+          extensionName: registered.name,
+          packageName: registered.packageName,
+          enable: true,
+        );
+        expect(
           extensionsManager.lookupLocationFor(registered.identifier),
           canonicalBuildPath,
         );
@@ -722,9 +774,12 @@ void main() {
 
     Future<Response> sendEnabledStateRequest({
       required String extensionName,
+      String? extensionPackage,
       bool? enable,
+      String? enableRawOverride,
       String? optionsUriOverride,
     }) async {
+      final enableValue = enableRawOverride ?? enable?.toString();
       final request = Request(
         'post',
         Uri(
@@ -735,8 +790,8 @@ void main() {
             ExtensionsApi.devtoolsOptionsUriPropertyName:
                 optionsUriOverride ?? optionsFileUriString,
             ExtensionsApi.extensionNamePropertyName: extensionName,
-            if (enable != null)
-              ExtensionsApi.enabledStatePropertyName: enable.toString(),
+            ExtensionsApi.extensionPackagePropertyName: ?extensionPackage,
+            ExtensionsApi.enabledStatePropertyName: ?enableValue,
           },
         ),
         headers: const {devToolsRequestHeader: '1'},
@@ -747,6 +802,38 @@ void main() {
         deeplinkManager: FakeDeeplinkManager(),
       );
     }
+
+    test('returns 400 Bad Request for malformed devtoolsOptionsUri or enable '
+        'query parameters', () async {
+      await serveExtensions(extensionsManager);
+      for (final malformedUri in [
+        'http://[::1',
+        'file://[invalid',
+        'file://host:notaport/devtools_options.yaml',
+      ]) {
+        final response = await sendEnabledStateRequest(
+          extensionName: 'drift',
+          optionsUriOverride: malformedUri,
+        );
+        expect(
+          response.statusCode,
+          HttpStatus.badRequest,
+          reason: 'Expected malformed URI "$malformedUri" to return 400',
+        );
+      }
+
+      for (final invalidEnable in ['yes', '1', 'not_a_bool', '', 'TRUE']) {
+        final response = await sendEnabledStateRequest(
+          extensionName: 'drift',
+          enableRawOverride: invalidEnable,
+        );
+        expect(
+          response.statusCode,
+          HttpStatus.badRequest,
+          reason: 'Expected invalid enable "$invalidEnable" to return 400',
+        );
+      }
+    });
 
     test('rejects a devtoolsOptionsUri that is not a devtools_options.yaml '
         'file', () async {
@@ -936,6 +1023,195 @@ environment:
       //   - drift: true
       //   - provider: false''',
       //       );
+    });
+
+    test('lookupLocationFor reflects live enable, disable, and manual YAML '
+        'edits without creating absent options files', () async {
+      await serveExtensions(extensionsManager);
+      final driftExt = extensionsManager.devtoolsExtensions.firstWhere(
+        (e) => e.packageName == 'drift',
+      );
+
+      // Registered, but not enabled yet -> lookupLocationFor returns null and
+      // does NOT create devtools_options.yaml on disk.
+      expect(
+        extensionsManager.isExtensionRegistered(driftExt.identifier),
+        isTrue,
+      );
+      expect(
+        extensionsManager.isExtensionRegistered('unknown_ext_1.0.0'),
+        isFalse,
+      );
+      expect(extensionsManager.lookupLocationFor(driftExt.identifier), isNull);
+      expect(optionsFile.existsSync(), isFalse);
+
+      // Enable via API -> lookupLocationFor immediately returns assets path.
+      var response = await sendEnabledStateRequest(
+        extensionName: driftExt.name,
+        extensionPackage: driftExt.packageName,
+        enable: true,
+      );
+      expect(response.statusCode, HttpStatus.ok);
+      expect(
+        extensionsManager.lookupLocationFor(driftExt.identifier),
+        driftExt.extensionAssetsPath,
+      );
+
+      // Disable via API -> lookupLocationFor immediately returns null.
+      response = await sendEnabledStateRequest(
+        extensionName: driftExt.name,
+        extensionPackage: driftExt.packageName,
+        enable: false,
+      );
+      expect(response.statusCode, HttpStatus.ok);
+      expect(extensionsManager.lookupLocationFor(driftExt.identifier), isNull);
+
+      // Manual YAML edit to enable -> reflected immediately.
+      optionsFile.writeAsStringSync(
+        'extensions:\n  - ${driftExt.packageName}: true\n',
+        flush: true,
+      );
+      expect(
+        extensionsManager.lookupLocationFor(driftExt.identifier),
+        driftExt.extensionAssetsPath,
+      );
+
+      // Manual YAML edit to disable -> reflected immediately.
+      optionsFile.writeAsStringSync(
+        'extensions:\n  - ${driftExt.packageName}: false\n',
+        flush: true,
+      );
+      expect(extensionsManager.lookupLocationFor(driftExt.identifier), isNull);
+
+      // Malformed / empty YAML -> fails closed (returns null).
+      optionsFile.writeAsStringSync('', flush: true);
+      expect(extensionsManager.lookupLocationFor(driftExt.identifier), isNull);
+      optionsFile.writeAsStringSync('extensions: [broken', flush: true);
+      expect(extensionsManager.lookupLocationFor(driftExt.identifier), isNull);
+    });
+  });
+
+  group('ExtensionsManager multi-project duplicate identifiers', () {
+    late Directory tmpDir;
+
+    setUp(() {
+      tmpDir = Directory.systemTemp.createTempSync('ext_multi_project_test_');
+    });
+
+    tearDown(() async {
+      await deleteDirectoryWithRetry(tmpDir);
+    });
+
+    DevToolsExtensionConfig createConfig({
+      required String projectDirName,
+      required String assetsDirName,
+    }) {
+      final projectDir = Directory(p.join(tmpDir.path, projectDirName))
+        ..createSync(recursive: true);
+      final assetsDir = Directory(p.join(tmpDir.path, assetsDirName))
+        ..createSync(recursive: true);
+      return DevToolsExtensionConfig.parse({
+        DevToolsExtensionConfig.nameKey: 'shared_ext',
+        DevToolsExtensionConfig.packageNameKey: 'shared_ext',
+        DevToolsExtensionConfig.issueTrackerKey: 'https://example.com/issues',
+        DevToolsExtensionConfig.versionKey: '1.0.0',
+        DevToolsExtensionConfig.materialIconCodePointKey: 0xe50a,
+        DevToolsExtensionConfig.extensionAssetsPathKey: p.normalize(
+          assetsDir.resolveSymbolicLinksSync(),
+        ),
+        DevToolsExtensionConfig.devtoolsOptionsUriKey: Uri.file(
+          p.join(projectDir.path, devtoolsOptionsFileName),
+        ).toString(),
+        DevToolsExtensionConfig.isPubliclyHostedKey: 'false',
+        DevToolsExtensionConfig.detectedFromStaticContextKey: 'true',
+      });
+    }
+
+    test('evaluates enabled state per config against its own '
+        'devtoolsOptionsUri', () {
+      final manager = ExtensionsManager();
+      final projectAConfig = createConfig(
+        projectDirName: 'project_a',
+        assetsDirName: 'assets_a',
+      );
+      final projectBConfig = createConfig(
+        projectDirName: 'project_b',
+        assetsDirName: 'assets_b',
+      );
+      expect(projectAConfig.identifier, projectBConfig.identifier);
+      expect(
+        projectAConfig.extensionAssetsPath,
+        isNot(projectBConfig.extensionAssetsPath),
+      );
+      manager.devtoolsExtensions.addAll([projectAConfig, projectBConfig]);
+
+      final projectAOptionsFile = File.fromUri(
+        Uri.parse(projectAConfig.devtoolsOptionsUri),
+      );
+      final projectBOptionsFile = File.fromUri(
+        Uri.parse(projectBConfig.devtoolsOptionsUri),
+      );
+
+      // Neither enabled: registered is true, location is null, no files created.
+      expect(manager.isExtensionRegistered(projectAConfig.identifier), isTrue);
+      expect(manager.lookupLocationFor(projectAConfig.identifier), isNull);
+      expect(projectAOptionsFile.existsSync(), isFalse);
+      expect(projectBOptionsFile.existsSync(), isFalse);
+
+      // Project A explicitly disabled, Project B enabled: must return Project
+      // B's assets (never Project A's assets).
+      projectAOptionsFile.writeAsStringSync(
+        'extensions:\n  - shared_ext: false\n',
+        flush: true,
+      );
+      projectBOptionsFile.writeAsStringSync(
+        'extensions:\n  - shared_ext: true\n',
+        flush: true,
+      );
+      expect(
+        manager.lookupLocationFor(projectAConfig.identifier),
+        projectBConfig.extensionAssetsPath,
+      );
+
+      // Project A enabled, Project B disabled: must return Project A's assets
+      // (never Project B's assets).
+      projectAOptionsFile.writeAsStringSync(
+        'extensions:\n  - shared_ext: true\n',
+        flush: true,
+      );
+      projectBOptionsFile.writeAsStringSync(
+        'extensions:\n  - shared_ext: false\n',
+        flush: true,
+      );
+      expect(
+        manager.lookupLocationFor(projectAConfig.identifier),
+        projectAConfig.extensionAssetsPath,
+      );
+
+      // Project A has malformed YAML and Project B is enabled: skips A and
+      // returns Project B's assets.
+      projectAOptionsFile.writeAsStringSync('not: [valid', flush: true);
+      projectBOptionsFile.writeAsStringSync(
+        'extensions:\n  - shared_ext: true\n',
+        flush: true,
+      );
+      expect(
+        manager.lookupLocationFor(projectAConfig.identifier),
+        projectBConfig.extensionAssetsPath,
+      );
+
+      // Project A's devtools_options.yaml replaced with a symlink to an enabled
+      // file while Project B is disabled: must fail closed and return null.
+      final outsideEnabledFile = File(
+        p.join(tmpDir.path, 'outside_enabled.yaml'),
+      )..writeAsStringSync('extensions:\n  - shared_ext: true\n', flush: true);
+      projectAOptionsFile.deleteSync();
+      Link(projectAOptionsFile.path).createSync(outsideEnabledFile.path);
+      projectBOptionsFile.writeAsStringSync(
+        'extensions:\n  - shared_ext: false\n',
+        flush: true,
+      );
+      expect(manager.lookupLocationFor(projectAConfig.identifier), isNull);
     });
   });
 }

@@ -3,6 +3,26 @@ Copyright 2025 The Flutter Authors
 Use of this source code is governed by a BSD-style license that can be
 found in the LICENSE file or at https://developers.google.com/open-source/licenses/bsd.
 -->
+# 15.1.0-wip
+
+* Check live extension enablement state (read-only, without creating missing
+  `devtools_options.yaml` files) in `ExtensionsManager.lookupLocationFor` per
+  `DevToolsExtensionConfig`, returning `null` unless the extension is enabled,
+  and add `ExtensionsManager.isExtensionRegistered`.
+* Add optional `createIfAbsent` parameter to
+  `DevToolsOptions.lookupExtensionEnabledState`, add
+  `DevToolsOptions.resolveOptionsFilePath`, validate local `file://` URIs and
+  symlinks, and fail closed (`ExtensionEnabledState.error`) on malformed or
+  empty YAML.
+* Return `400 Bad Request` instead of throwing `FormatException` for malformed
+  `devtoolsOptionsUri` or `enable` query parameters in
+  `api/extensionEnabledState`.
+* Reject `api/*` requests with a `Referer` path under `/devtools_extensions/`
+  (or malformed/duplicate `Referer` headers) with `403 Forbidden` in
+  `ServerApi.handle`.
+* Resolve symbolic links in `FileSystemExtension.devToolsFileFromPath` to ensure
+  accessed files remain contained within `~/.flutter-devtools/`.
+
 # 15.0.1
 
 * Validate and resolve symlinks for `rootPath` in `DeeplinkManager` (requiring

@@ -49,9 +49,14 @@ extension FileSystemExtension on FileSystem {
 
   /// Returns a DevTools file from the given path.
   ///
-  /// Only files within ~/.flutter-devtools/ can be accessed.
+  /// Only files within `~/.flutter-devtools/` can be accessed. Symbolic links
+  /// are resolved and rejected if they point outside the DevTools directory.
   File? devToolsFileFromPath(String relativePath) {
-    if (relativePath.contains('..') || path.isAbsolute(relativePath)) {
+    if (relativePath.contains('\x00') ||
+        relativePath.contains('..') ||
+        path.isAbsolute(relativePath) ||
+        path.posix.isAbsolute(relativePath) ||
+        path.windows.isAbsolute(relativePath)) {
       // The passed in path should not be able to walk up the directory tree
       // outside of the `~/.flutter-devtools/` directory. It must also not be an
       // absolute path: `path.join()` discards the base directory when its
@@ -63,11 +68,27 @@ extension FileSystemExtension on FileSystem {
 
     _ensureDevToolsDirectory();
     final targetFile = file(path.join(devToolsDir, relativePath));
-    // Defense in depth: ensure the resolved path is actually contained within
-    // the DevTools directory.
+    // Defense in depth: ensure the lexical path is actually contained within
+    // the DevTools directory before touching the file.
     if (!path.isWithin(devToolsDir, targetFile.path)) return null;
     if (!targetFile.existsSync()) return null;
-    return targetFile;
+
+    // Resolve symbolic links on both the DevTools directory and the target file
+    // to ensure symlinks cannot escape `~/.flutter-devtools/`.
+    try {
+      final resolvedDevToolsDir = path.normalize(
+        directory(devToolsDir).resolveSymbolicLinksSync(),
+      );
+      final resolvedTargetPath = path.normalize(
+        targetFile.resolveSymbolicLinksSync(),
+      );
+      if (!path.isWithin(resolvedDevToolsDir, resolvedTargetPath)) {
+        return null;
+      }
+      return file(resolvedTargetPath);
+    } on FileSystemException {
+      return null;
+    }
   }
 
   /// Returns a DevTools file from the given path as encoded JSON.
