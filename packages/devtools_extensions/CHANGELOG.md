@@ -3,6 +3,12 @@ Copyright 2025 The Flutter Authors
 Use of this source code is governed by a BSD-style license that can be
 found in the LICENSE file or at https://developers.google.com/open-source/licenses/bsd.
 -->
+## 0.6.1-wip
+* Track the verified parent DevTools origin learned during the `ping` handshake
+  in `ExtensionManager` and use it as the default `targetOrigin` in
+  `postMessageToDevTools`, falling back to `window.origin` only when non-opaque
+  and supporting cross-origin and sandboxed extension hosts.
+
 ## 0.6.0
 * **Breaking change:** Migrated from `package:flutter/material.dart` to
   `package:material_ui/material_ui.dart` (`material_ui: ^1.4.0`).

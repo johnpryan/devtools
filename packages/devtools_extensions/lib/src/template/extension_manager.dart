@@ -10,11 +10,54 @@ const _vmServiceQueryParameter = 'uri';
 const _dtdQueryParameter = 'dtdUri';
 
 class ExtensionManager {
-  ExtensionManager({@visibleForTesting bool? useSimulatedEnvironment})
-    : _isSimulatedEnvironment =
-          useSimulatedEnvironment ?? _useSimulatedEnvironment;
+  ExtensionManager({
+    @visibleForTesting bool? useSimulatedEnvironment,
+    @visibleForTesting String? windowOrigin,
+    @visibleForTesting String? windowLocation,
+    @visibleForTesting
+    void Function(Map<String, Object?> message, String targetOrigin)?
+    postMessageCallback,
+  }) : _isSimulatedEnvironment =
+           useSimulatedEnvironment ?? _useSimulatedEnvironment,
+       _windowOriginOverride = windowOrigin,
+       _windowLocationOverride = windowLocation,
+       _postMessageCallback = postMessageCallback;
 
   final bool _isSimulatedEnvironment;
+  final String? _windowOriginOverride;
+  final String? _windowLocationOverride;
+  final void Function(Map<String, Object?> message, String targetOrigin)?
+  _postMessageCallback;
+
+  String get _windowOrigin => _windowOriginOverride ?? window.origin;
+
+  String get _windowLocation => _windowLocationOverride ?? window.location.href;
+
+  /// The verified origin of the parent DevTools host window, learned from the
+  /// [DevToolsExtensionEventType.ping] handshake (or an earlier verified
+  /// DevTools event).
+  ///
+  /// Used as the default `targetOrigin` in [postMessageToDevTools] so that
+  /// extensions running on a different origin (for example, a separate loopback
+  /// port or a sandboxed opaque origin) post messages back to the verified
+  /// DevTools host rather than [Window.origin].
+  @visibleForTesting
+  String? get verifiedDevToolsOrigin => _verifiedDevToolsOrigin;
+  String? _verifiedDevToolsOrigin;
+
+  /// Whether an initial [DevToolsExtensionEventType.vmServiceConnection]
+  /// request from [_init] still needs to be sent once the parent DevTools
+  /// origin is learned via [DevToolsExtensionEventType.ping].
+  bool _pendingVmServiceConnectionRequest = false;
+
+  /// The `targetOrigin` to which [_init] already sent an initial
+  /// [DevToolsExtensionEventType.vmServiceConnection] request, if any.
+  ///
+  /// When [DevToolsExtensionEventType.ping] arrives from a different origin
+  /// (for example, when DevTools and the extension are served on separate
+  /// loopback ports), the initial request posted to [Window.origin] would not
+  /// have been delivered, so it is resent to the verified parent origin.
+  String? _initialVmServiceRequestOrigin;
 
   final _registeredEventHandlers =
       <DevToolsExtensionEventType, ExtensionEventHandler>{};
@@ -71,16 +114,38 @@ class ExtensionManager {
       // Request the vm service uri for the connected app. DevTools will
       // respond with a [DevToolsPluginEventType.connectedVmService] event
       // containing the currently connected app's vm service URI.
-      postMessageToDevTools(
-        DevToolsExtensionEvent(DevToolsExtensionEventType.vmServiceConnection),
-      );
+      requestVmServiceConnection();
     } else {
       unawaited(_connectToVmService(vmServiceUri));
     }
   }
 
+  /// Requests the connected VM service URI from DevTools.
+  ///
+  /// If the parent DevTools origin is not yet verified (for example, when the
+  /// extension is running in an opaque origin or on a different loopback port),
+  /// the request is deferred or retried once the parent origin is learned via
+  /// [DevToolsExtensionEventType.ping].
+  @visibleForTesting
+  void requestVmServiceConnection() {
+    _pendingVmServiceConnectionRequest = true;
+    final initialTargetOrigin = _resolveTargetOrigin(null);
+    if (initialTargetOrigin != null &&
+        _tryPostMessageToDevTools(
+          DevToolsExtensionEvent(
+            DevToolsExtensionEventType.vmServiceConnection,
+          ),
+          targetOrigin: initialTargetOrigin,
+        )) {
+      _initialVmServiceRequestOrigin = initialTargetOrigin;
+    }
+  }
+
   void _dispose() {
     _registeredEventHandlers.clear();
+    _verifiedDevToolsOrigin = null;
+    _pendingVmServiceConnectionRequest = false;
+    _initialVmServiceRequestOrigin = null;
     window.removeEventListener('message', _handleMessageListener);
     _handleMessageListener = null;
   }
@@ -108,8 +173,12 @@ class ExtensionManager {
     }
 
     final originAllowed =
-        (!_isSimulatedEnvironment || event.origin == window.origin) &&
-        isAllowedDevToolsOrigin(event.origin, windowOrigin: window.origin);
+        (!_isSimulatedEnvironment || event.origin == _windowOrigin) &&
+        isAllowedDevToolsOrigin(
+          event.origin,
+          windowOrigin: _windowOrigin,
+          windowLocation: _isSimulatedEnvironment ? null : _windowLocation,
+        );
     if (!originAllowed) {
       _log.warning(
         'Ignoring message event from unexpected origin: ${event.origin}',
@@ -140,12 +209,28 @@ class ExtensionManager {
 
     switch (extensionEvent.type) {
       case DevToolsExtensionEventType.ping:
+        _verifiedDevToolsOrigin = e.origin;
         postMessageToDevTools(
           DevToolsExtensionEvent(DevToolsExtensionEventType.pong),
           targetOrigin: e.origin,
         );
+        if (_pendingVmServiceConnectionRequest) {
+          _pendingVmServiceConnectionRequest = false;
+          final previousOrigin = _initialVmServiceRequestOrigin;
+          _initialVmServiceRequestOrigin = null;
+          if (previousOrigin != e.origin) {
+            postMessageToDevTools(
+              DevToolsExtensionEvent(
+                DevToolsExtensionEventType.vmServiceConnection,
+              ),
+            );
+          }
+        }
         break;
       case DevToolsExtensionEventType.vmServiceConnection:
+        _verifiedDevToolsOrigin ??= e.origin;
+        _pendingVmServiceConnectionRequest = false;
+        _initialVmServiceRequestOrigin = null;
         final vmServiceUri =
             extensionEvent.data?[ExtensionEventParameters
                     .vmServiceConnectionUri]
@@ -153,11 +238,13 @@ class ExtensionManager {
         unawaited(_connectToVmService(vmServiceUri));
         break;
       case DevToolsExtensionEventType.themeUpdate:
+        _verifiedDevToolsOrigin ??= e.origin;
         final value =
             extensionEvent.data?[ExtensionEventParameters.theme] as String?;
         _setThemeForValue(value);
         break;
       case DevToolsExtensionEventType.forceReload:
+        _verifiedDevToolsOrigin ??= e.origin;
         window.location.reload();
       default:
         _log.warning(
@@ -170,7 +257,10 @@ class ExtensionManager {
 
   /// Posts a [DevToolsExtensionEvent] to the DevTools extension host.
   ///
-  /// If [targetOrigin] is null, the message will be posed to [Window.origin].
+  /// If [targetOrigin] is null, defaults to the verified parent DevTools origin
+  /// learned during the [DevToolsExtensionEventType.ping] handshake, falling
+  /// back to [Window.origin] only when the parent origin is not yet known and
+  /// [Window.origin] is non-opaque.
   ///
   /// When [_useSimulatedEnvironment] is true, this message will be posted to
   /// the same [Window] that the extension is hosted in.
@@ -178,14 +268,62 @@ class ExtensionManager {
     DevToolsExtensionEvent event, {
     String? targetOrigin,
   }) {
+    _tryPostMessageToDevTools(event, targetOrigin: targetOrigin);
+  }
+
+  /// Attempts to post [event] to the DevTools host window, returning `true` if
+  /// the message was posted and `false` if no valid target origin or target
+  /// window was available.
+  bool _tryPostMessageToDevTools(
+    DevToolsExtensionEvent event, {
+    String? targetOrigin,
+  }) {
+    final resolvedTargetOrigin = _resolveTargetOrigin(targetOrigin);
+    if (resolvedTargetOrigin == null) {
+      _log.warning(
+        'Cannot post ${event.type} event to DevTools because the target '
+        'origin is opaque or unknown.',
+      );
+      return false;
+    }
+
+    final message = <String, Object?>{
+      ...event.toJson(),
+      DevToolsExtensionEvent.sourceKey: '$ExtensionManager',
+    };
+    if (_postMessageCallback != null) {
+      _postMessageCallback(message, resolvedTargetOrigin);
+      return true;
+    }
+
     final postWindow = _isSimulatedEnvironment ? window : window.parent;
-    postWindow?.postMessage(
-      {
-        ...event.toJson(),
-        DevToolsExtensionEvent.sourceKey: '$ExtensionManager',
-      }.jsify(),
-      (targetOrigin ?? window.origin).toJS,
-    );
+    if (postWindow == null) return false;
+    postWindow.postMessage(message.jsify(), resolvedTargetOrigin.toJS);
+    return true;
+  }
+
+  /// Resolves the `targetOrigin` to pass to `postMessage`.
+  ///
+  /// Uses [explicitTargetOrigin] when provided (rejecting empty or opaque
+  /// `'null'` values), otherwise uses [_verifiedDevToolsOrigin] learned from
+  /// the DevTools host, falling back to [_windowOrigin] only when it is a
+  /// canonical non-opaque HTTP(S) origin.
+  String? _resolveTargetOrigin(String? explicitTargetOrigin) {
+    if (explicitTargetOrigin != null) {
+      if (explicitTargetOrigin.isEmpty ||
+          explicitTargetOrigin == opaqueOrigin) {
+        return null;
+      }
+      return explicitTargetOrigin;
+    }
+    if (_verifiedDevToolsOrigin != null) {
+      return _verifiedDevToolsOrigin;
+    }
+    final currentOrigin = _windowOrigin;
+    if (isCanonicalHttpOrigin(currentOrigin)) {
+      return currentOrigin;
+    }
+    return null;
   }
 
   Future<void> _connectToVmService(String? vmServiceUri) async {

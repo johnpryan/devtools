@@ -10,10 +10,12 @@ import 'package:web/web.dart';
 
 import 'api/model.dart';
 
-const _opaqueOrigin = 'null';
+/// The serialized opaque origin returned by browsers (for example, inside a
+/// sandboxed iframe without `allow-same-origin`).
+const opaqueOrigin = 'null';
 
 Uri? _tryParseCanonicalHttpOrigin(String origin) {
-  if (origin.isEmpty || origin == _opaqueOrigin) return null;
+  if (origin.isEmpty || origin == opaqueOrigin) return null;
 
   final uri = Uri.tryParse(origin);
   if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
@@ -29,24 +31,62 @@ Uri? _tryParseCanonicalHttpOrigin(String origin) {
   return uri;
 }
 
+/// Extracts and validates the canonical HTTP(S) origin from a full [url],
+/// returning `null` for non-HTTP(S) URLs, URLs with userinfo, or malformed URLs.
+Uri? _tryParseHttpOriginFromUrl(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.userInfo.isNotEmpty) {
+    return null;
+  }
+
+  try {
+    return _tryParseCanonicalHttpOrigin(uri.origin);
+  } on StateError {
+    return null;
+  }
+}
+
+/// Returns whether [origin] is a canonical, non-opaque HTTP(S) origin.
+bool isCanonicalHttpOrigin(String origin) =>
+    _tryParseCanonicalHttpOrigin(origin) != null;
+
 /// Returns whether [origin] is an allowed DevTools host origin for receiving
 /// `postMessage` events in a DevTools extension.
 ///
-/// Requires both [origin] and [windowOrigin] to be canonical HTTP(S) origins
-/// (rejecting empty, opaque `'null'`, non-HTTP(S), and malformed origins).
-/// Accepts [origin] when it equals [windowOrigin], or when both [origin] and
-/// [windowOrigin] are loopback HTTP(S) origins (such as `http://localhost:<port>`
-/// and `http://127.0.0.1:<port>` during local development with `dt run`, where
-/// DevTools and the extension can be served on different loopback ports).
-bool isAllowedDevToolsOrigin(String origin, {required String windowOrigin}) {
+/// Requires [origin] to be a canonical HTTP(S) origin (rejecting empty, opaque
+/// `'null'`, non-HTTP(S), and malformed origins).
+///
+/// The extension's effective origin is derived from [windowOrigin], or, when
+/// [windowOrigin] is opaque (`'null'`) and [windowLocation] is provided (for
+/// example, in a sandboxed iframe without `allow-same-origin`), from the
+/// HTTP(S) origin of [windowLocation].
+///
+/// Accepts [origin] when it equals the effective extension origin, or when both
+/// [origin] and the effective extension origin are loopback HTTP(S) origins
+/// (such as `http://localhost:<port>` and `http://127.0.0.1:<port>` during
+/// local development with `dt run`, or when extensions are served on a separate
+/// loopback origin).
+bool isAllowedDevToolsOrigin(
+  String origin, {
+  required String windowOrigin,
+  String? windowLocation,
+}) {
   final originUri = _tryParseCanonicalHttpOrigin(origin);
   if (originUri == null) return false;
-  if (origin == windowOrigin) return true;
 
-  final windowOriginUri = _tryParseCanonicalHttpOrigin(windowOrigin);
-  if (windowOriginUri == null) return false;
+  final effectiveWindowOriginUri =
+      _tryParseCanonicalHttpOrigin(windowOrigin) ??
+      (windowOrigin == opaqueOrigin && windowLocation != null
+          ? _tryParseHttpOriginFromUrl(windowLocation)
+          : null);
+  if (effectiveWindowOriginUri == null) return false;
 
-  return isLoopbackHost(windowOriginUri.host) && isLoopbackHost(originUri.host);
+  if (origin == effectiveWindowOriginUri.origin) return true;
+
+  return isLoopbackHost(effectiveWindowOriginUri.host) &&
+      isLoopbackHost(originUri.host);
 }
 
 DevToolsExtensionEvent? tryParseExtensionEvent(Event e) {

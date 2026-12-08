@@ -7,7 +7,14 @@ import 'package:url_launcher/url_launcher.dart' as url_launcher;
 import '_launch_url_vs_code_stub.dart'
     if (dart.library.js_interop) '_launch_url_vs_code_web.dart';
 
-export '_url_stub.dart' if (dart.library.js_interop) '_url_web.dart';
+export '_url_stub.dart'
+    if (dart.library.js_interop) '_url_web.dart'
+    show
+        getWebUrl,
+        loadQueryParams,
+        updateQueryParameter,
+        webRedirect,
+        webReload;
 
 /// Launches [url] in the browser.
 ///

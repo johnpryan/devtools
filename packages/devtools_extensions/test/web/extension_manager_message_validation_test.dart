@@ -143,6 +143,106 @@ void main() {
         isFalse,
       );
     });
+
+    test('supports opaque windowOrigin when valid HTTP(S) windowLocation is '
+        'provided', () {
+      expect(
+        isAllowedDevToolsOrigin(
+          'http://127.0.0.1:9100',
+          windowOrigin: 'null',
+          windowLocation:
+              'http://127.0.0.1:9100/devtools_extensions/foo/index.html?theme=dark',
+        ),
+        isTrue,
+      );
+      expect(
+        isAllowedDevToolsOrigin(
+          'http://localhost:9101',
+          windowOrigin: 'null',
+          windowLocation:
+              'http://127.0.0.1:9100/devtools_extensions/foo/index.html',
+        ),
+        isTrue,
+      );
+      expect(
+        isAllowedDevToolsOrigin(
+          'https://devtools.example.com',
+          windowOrigin: 'null',
+          windowLocation:
+              'https://devtools.example.com/devtools_extensions/foo/index.html',
+        ),
+        isTrue,
+      );
+    });
+
+    test('rejects disallowed origins when windowOrigin is opaque with '
+        'windowLocation', () {
+      expect(
+        isAllowedDevToolsOrigin(
+          'https://evil.example.com',
+          windowOrigin: 'null',
+          windowLocation:
+              'http://127.0.0.1:9100/devtools_extensions/foo/index.html',
+        ),
+        isFalse,
+      );
+      expect(
+        isAllowedDevToolsOrigin(
+          'http://localhost:9100',
+          windowOrigin: 'null',
+          windowLocation:
+              'https://devtools.example.com/devtools_extensions/foo/index.html',
+        ),
+        isFalse,
+      );
+      expect(
+        isAllowedDevToolsOrigin(
+          'null',
+          windowOrigin: 'null',
+          windowLocation:
+              'http://127.0.0.1:9100/devtools_extensions/foo/index.html',
+        ),
+        isFalse,
+      );
+      for (final badLocation in [
+        'about:srcdoc',
+        'data:text/html,<html></html>',
+        'file:///tmp/index.html',
+        'http://user@localhost:9100/index.html',
+      ]) {
+        expect(
+          isAllowedDevToolsOrigin(
+            'http://localhost:9100',
+            windowOrigin: 'null',
+            windowLocation: badLocation,
+          ),
+          isFalse,
+          reason: 'Expected windowLocation "$badLocation" to be rejected',
+        );
+      }
+      // Empty windowOrigin is never treated as opaque 'null'.
+      expect(
+        isAllowedDevToolsOrigin(
+          'http://localhost:9100',
+          windowOrigin: '',
+          windowLocation:
+              'http://localhost:9100/devtools_extensions/foo/index.html',
+        ),
+        isFalse,
+      );
+    });
+  });
+
+  group('isCanonicalHttpOrigin', () {
+    test('accepts canonical HTTP(S) origins and rejects invalid ones', () {
+      expect(isCanonicalHttpOrigin('http://localhost:9100'), isTrue);
+      expect(isCanonicalHttpOrigin('https://devtools.example.com'), isTrue);
+      expect(isCanonicalHttpOrigin('null'), isFalse);
+      expect(isCanonicalHttpOrigin(''), isFalse);
+      expect(isCanonicalHttpOrigin('file://'), isFalse);
+      expect(isCanonicalHttpOrigin('http://localhost:9100/path'), isFalse);
+      expect(isCanonicalHttpOrigin('http://localhost:80'), isFalse);
+    });
   });
 
   group('tryParseExtensionEvent', () {
@@ -261,6 +361,357 @@ void main() {
       test('ignores non-MessageEvent events', () {
         manager.handleMessage(Event('message'));
         expect(receivedEvents, isEmpty);
+      });
+    });
+
+    group('verified parent origin tracking and postMessageToDevTools', () {
+      late List<(Map<String, Object?> message, String targetOrigin)> posted;
+
+      setUp(() {
+        posted = [];
+      });
+
+      test('falls back to non-opaque windowOrigin before ping handshake', () {
+        final manager = ExtensionManager(
+          useSimulatedEnvironment: false,
+          windowOrigin: 'http://127.0.0.1:9101',
+          postMessageCallback: (message, targetOrigin) {
+            posted.add((message, targetOrigin));
+          },
+        );
+
+        expect(manager.verifiedDevToolsOrigin, isNull);
+        manager.showNotification('early notification');
+
+        expect(posted, hasLength(1));
+        expect(posted.single.$2, 'http://127.0.0.1:9101');
+        expect(
+          DevToolsExtensionEvent.parse(posted.single.$1).type,
+          DevToolsExtensionEventType.showNotification,
+        );
+      });
+
+      test('learns verified parent origin from ping and uses it as default '
+          'targetOrigin for subsequent messages', () {
+        final manager = ExtensionManager(
+          useSimulatedEnvironment: false,
+          windowOrigin: 'http://127.0.0.1:9101',
+          postMessageCallback: (message, targetOrigin) {
+            posted.add((message, targetOrigin));
+          },
+        );
+
+        manager.handleMessage(
+          createExtensionMessageEvent(
+            origin: 'http://localhost:9100',
+            source: window.parent,
+            event: DevToolsExtensionEvent(DevToolsExtensionEventType.ping),
+          ),
+        );
+
+        expect(manager.verifiedDevToolsOrigin, 'http://localhost:9100');
+        expect(posted, hasLength(1));
+        expect(
+          DevToolsExtensionEvent.parse(posted.single.$1).type,
+          DevToolsExtensionEventType.pong,
+        );
+        expect(posted.single.$2, 'http://localhost:9100');
+
+        manager.showNotification('after ping');
+        manager.showBannerMessage(
+          key: 'banner_1',
+          type: 'warning',
+          message: 'banner text',
+          extensionName: 'foo',
+        );
+        manager.copyToClipboard('copied text');
+
+        expect(posted, hasLength(4));
+        for (final entry in posted) {
+          expect(entry.$2, 'http://localhost:9100');
+        }
+        expect(warningLogs, isEmpty);
+      });
+
+      test('explicit targetOrigin overrides verified parent origin', () {
+        final manager = ExtensionManager(
+          useSimulatedEnvironment: false,
+          windowOrigin: 'http://127.0.0.1:9101',
+          postMessageCallback: (message, targetOrigin) {
+            posted.add((message, targetOrigin));
+          },
+        );
+
+        manager.handleMessage(
+          createExtensionMessageEvent(
+            origin: 'http://localhost:9100',
+            source: window.parent,
+            event: DevToolsExtensionEvent(DevToolsExtensionEventType.ping),
+          ),
+        );
+        posted.clear();
+
+        manager.postMessageToDevTools(
+          ShowNotificationExtensionEvent(message: 'override'),
+          targetOrigin: 'http://127.0.0.1:9200',
+        );
+
+        expect(posted, hasLength(1));
+        expect(posted.single.$2, 'http://127.0.0.1:9200');
+      });
+
+      test(
+        'rejected ping does not set verified parent origin or post pong',
+        () {
+          final manager = ExtensionManager(
+            useSimulatedEnvironment: false,
+            windowOrigin: 'http://127.0.0.1:9101',
+            postMessageCallback: (message, targetOrigin) {
+              posted.add((message, targetOrigin));
+            },
+          );
+
+          for (final badOrigin in ['https://evil.example.com', 'null', '']) {
+            manager.handleMessage(
+              createExtensionMessageEvent(
+                origin: badOrigin,
+                source: window.parent,
+                event: DevToolsExtensionEvent(DevToolsExtensionEventType.ping),
+              ),
+            );
+          }
+          manager.handleMessage(
+            createExtensionMessageEvent(
+              origin: 'http://localhost:9100',
+              source: window,
+              event: DevToolsExtensionEvent(DevToolsExtensionEventType.ping),
+            ),
+          );
+          manager.handleMessage(
+            createExtensionMessageEvent(
+              origin: 'http://localhost:9100',
+              source: null,
+              event: DevToolsExtensionEvent(DevToolsExtensionEventType.ping),
+            ),
+          );
+
+          expect(manager.verifiedDevToolsOrigin, isNull);
+          expect(posted, isEmpty);
+        },
+      );
+
+      test('unknown event does not set verified parent origin', () {
+        final manager = ExtensionManager(
+          useSimulatedEnvironment: false,
+          windowOrigin: 'http://127.0.0.1:9101',
+          postMessageCallback: (message, targetOrigin) {
+            posted.add((message, targetOrigin));
+          },
+        );
+
+        manager.handleMessage(
+          createExtensionMessageEvent(
+            origin: 'http://localhost:9100',
+            source: window.parent,
+            event: DevToolsExtensionEvent(DevToolsExtensionEventType.unknown),
+          ),
+        );
+
+        expect(manager.verifiedDevToolsOrigin, isNull);
+      });
+
+      test('opaque windowOrigin skips posting until verified parent origin is '
+          'learned via ping', () {
+        final manager = ExtensionManager(
+          useSimulatedEnvironment: false,
+          windowOrigin: 'null',
+          windowLocation:
+              'http://127.0.0.1:9100/devtools_extensions/foo/index.html',
+          postMessageCallback: (message, targetOrigin) {
+            posted.add((message, targetOrigin));
+          },
+        );
+
+        // Before ping, opaque windowOrigin must not be used as targetOrigin.
+        manager.showNotification('too early');
+        expect(posted, isEmpty);
+        expect(warningLogs, hasLength(1));
+
+        // Disallowed origin is still rejected.
+        manager.handleMessage(
+          createExtensionMessageEvent(
+            origin: 'https://evil.example.com',
+            source: window.parent,
+            event: DevToolsExtensionEvent(DevToolsExtensionEventType.ping),
+          ),
+        );
+        expect(manager.verifiedDevToolsOrigin, isNull);
+        expect(posted, isEmpty);
+
+        // Verified ping establishes parent origin and enables subsequent posts.
+        manager.handleMessage(
+          createExtensionMessageEvent(
+            origin: 'http://127.0.0.1:9100',
+            source: window.parent,
+            event: DevToolsExtensionEvent(DevToolsExtensionEventType.ping),
+          ),
+        );
+        expect(manager.verifiedDevToolsOrigin, 'http://127.0.0.1:9100');
+        expect(posted, hasLength(1));
+        expect(
+          DevToolsExtensionEvent.parse(posted.single.$1).type,
+          DevToolsExtensionEventType.pong,
+        );
+        expect(posted.single.$2, 'http://127.0.0.1:9100');
+
+        manager.showNotification('after ping');
+        expect(posted, hasLength(2));
+        expect(posted.last.$2, 'http://127.0.0.1:9100');
+      });
+
+      test(
+        'does not throw SyntaxError on real postMessage when windowOrigin is '
+        'opaque and parent origin is unknown',
+        () {
+          final manager = ExtensionManager(
+            useSimulatedEnvironment: false,
+            windowOrigin: 'null',
+            windowLocation:
+                'http://127.0.0.1:9100/devtools_extensions/foo/index.html',
+          );
+
+          expect(() => manager.showNotification('no throw'), returnsNormally);
+          expect(warningLogs, hasLength(1));
+        },
+      );
+
+      test('ignores explicit opaque or empty targetOrigin', () {
+        final manager = ExtensionManager(
+          useSimulatedEnvironment: false,
+          windowOrigin: 'http://127.0.0.1:9101',
+          postMessageCallback: (message, targetOrigin) {
+            posted.add((message, targetOrigin));
+          },
+        );
+
+        manager.postMessageToDevTools(
+          ShowNotificationExtensionEvent(message: 'opaque'),
+          targetOrigin: 'null',
+        );
+        manager.postMessageToDevTools(
+          ShowNotificationExtensionEvent(message: 'empty'),
+          targetOrigin: '',
+        );
+
+        expect(posted, isEmpty);
+        expect(warningLogs, hasLength(2));
+      });
+
+      test('defers initial vmServiceConnection request on opaque origin until '
+          'ping handshake completes without logging a warning', () {
+        final manager = ExtensionManager(
+          useSimulatedEnvironment: false,
+          windowOrigin: 'null',
+          windowLocation:
+              'http://127.0.0.1:9100/devtools_extensions/foo/index.html',
+          postMessageCallback: (message, targetOrigin) {
+            posted.add((message, targetOrigin));
+          },
+        );
+
+        manager.requestVmServiceConnection();
+        expect(posted, isEmpty);
+        expect(warningLogs, isEmpty);
+
+        manager.handleMessage(
+          createExtensionMessageEvent(
+            origin: 'http://127.0.0.1:9100',
+            source: window.parent,
+            event: DevToolsExtensionEvent(DevToolsExtensionEventType.ping),
+          ),
+        );
+
+        expect(posted, hasLength(2));
+        expect(
+          DevToolsExtensionEvent.parse(posted[0].$1).type,
+          DevToolsExtensionEventType.pong,
+        );
+        expect(posted[0].$2, 'http://127.0.0.1:9100');
+        expect(
+          DevToolsExtensionEvent.parse(posted[1].$1).type,
+          DevToolsExtensionEventType.vmServiceConnection,
+        );
+        expect(posted[1].$2, 'http://127.0.0.1:9100');
+      });
+
+      test('retries initial vmServiceConnection request on ping when parent '
+          'origin differs from windowOrigin', () {
+        final manager = ExtensionManager(
+          useSimulatedEnvironment: false,
+          windowOrigin: 'http://127.0.0.1:9101',
+          postMessageCallback: (message, targetOrigin) {
+            posted.add((message, targetOrigin));
+          },
+        );
+
+        manager.requestVmServiceConnection();
+        expect(posted, hasLength(1));
+        expect(
+          DevToolsExtensionEvent.parse(posted.single.$1).type,
+          DevToolsExtensionEventType.vmServiceConnection,
+        );
+        expect(posted.single.$2, 'http://127.0.0.1:9101');
+        posted.clear();
+
+        manager.handleMessage(
+          createExtensionMessageEvent(
+            origin: 'http://localhost:9100',
+            source: window.parent,
+            event: DevToolsExtensionEvent(DevToolsExtensionEventType.ping),
+          ),
+        );
+
+        expect(posted, hasLength(2));
+        expect(
+          DevToolsExtensionEvent.parse(posted[0].$1).type,
+          DevToolsExtensionEventType.pong,
+        );
+        expect(posted[0].$2, 'http://localhost:9100');
+        expect(
+          DevToolsExtensionEvent.parse(posted[1].$1).type,
+          DevToolsExtensionEventType.vmServiceConnection,
+        );
+        expect(posted[1].$2, 'http://localhost:9100');
+      });
+
+      test('does not duplicate initial vmServiceConnection request on ping '
+          'when parent origin matches windowOrigin', () {
+        final manager = ExtensionManager(
+          useSimulatedEnvironment: false,
+          windowOrigin: 'http://127.0.0.1:9100',
+          postMessageCallback: (message, targetOrigin) {
+            posted.add((message, targetOrigin));
+          },
+        );
+
+        manager.requestVmServiceConnection();
+        expect(posted, hasLength(1));
+        posted.clear();
+
+        manager.handleMessage(
+          createExtensionMessageEvent(
+            origin: 'http://127.0.0.1:9100',
+            source: window.parent,
+            event: DevToolsExtensionEvent(DevToolsExtensionEventType.ping),
+          ),
+        );
+
+        expect(posted, hasLength(1));
+        expect(
+          DevToolsExtensionEvent.parse(posted.single.$1).type,
+          DevToolsExtensionEventType.pong,
+        );
+        expect(posted.single.$2, 'http://127.0.0.1:9100');
       });
     });
 
