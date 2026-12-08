@@ -40,7 +40,7 @@ extension _DeeplinkApiHandler on Never {
       ],
       queryParams: queryParams,
       api: api,
-      requestName: DeeplinkApi.androidBuildVariants,
+      requestName: DeeplinkApi.androidAppLinkSettings,
     );
     if (missingRequiredParams != null) return missingRequiredParams;
 

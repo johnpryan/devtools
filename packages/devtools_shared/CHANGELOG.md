@@ -3,6 +3,23 @@ Copyright 2025 The Flutter Authors
 Use of this source code is governed by a BSD-style license that can be
 found in the LICENSE file or at https://developers.google.com/open-source/licenses/bsd.
 -->
+# 15.0.1
+
+* Validate and resolve symlinks for `rootPath` in `DeeplinkManager` (requiring
+  an existing local absolute directory with `pubspec.yaml` and rejecting UNC
+  paths, the filesystem root, and the user home directory or its ancestors).
+* Enforce strict character allowlists for Android `buildVariant` and iOS
+  `configuration`/`target` values when caching and invoking Flutter commands in
+  `DeeplinkManager`.
+* Invoke `dart.exe` with `flutter_tools.snapshot` directly on Windows in
+  `DeeplinkManager` when available instead of `flutter.bat`, and fix a bounds
+  check when resolving the Flutter SDK root from `Platform.resolvedExecutable`.
+* Confine `DeeplinkManager` JSON output file reads to symlink-resolved `.json`
+  files under `<rootPath>/build/deeplink_data` and match command output from
+  the last matching stdout line.
+* Report the correct request name (`api/androidAppLinkSettings`) when required
+  query parameters are missing in the Android app link settings handler.
+
 # 15.0.0
 
 * **Breaking change:** Require `POST` (with `devToolsRequestHeader`) or `OPTIONS`

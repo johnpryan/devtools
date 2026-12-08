@@ -96,6 +96,31 @@ void main() {
       expect(fakeManager.receivedBuildVariant, buildVariant);
     });
 
+    test(
+      'handle deeplink api ${DeeplinkApi.androidAppLinkSettings} returns bad '
+      'request with correct request name if required params are missing',
+      () async {
+        final request = Request(
+          'post',
+          Uri(
+            scheme: 'https',
+            host: 'localhost',
+            path: DeeplinkApi.androidAppLinkSettings,
+          ),
+          headers: const {devToolsRequestHeader: '1'},
+        );
+        final response = await ServerApi.handle(
+          request,
+          extensionsManager: ExtensionsManager(),
+          deeplinkManager: FakeDeeplinkManager(),
+        );
+        expect(response.statusCode, HttpStatus.badRequest);
+        final body = await response.readAsString();
+        expect(body, contains(DeeplinkApi.androidAppLinkSettings));
+        expect(body, isNot(contains(DeeplinkApi.androidBuildVariants)));
+      },
+    );
+
     test('handle deeplink api ${DeeplinkApi.iosBuildOptions}', () async {
       const expectedRootPath = '/abc';
       const someMessage = 'some message';
