@@ -96,6 +96,60 @@ void main() {
       expect(fakeManager.receivedBuildVariant, buildVariant);
     });
 
+    test(
+      'handle deeplink api ${DeeplinkApi.androidAppLinkSettings} returns bad '
+      'request with correct request name if required params are missing',
+      () async {
+        final request = Request(
+          'post',
+          Uri(
+            scheme: 'https',
+            host: 'localhost',
+            path: DeeplinkApi.androidAppLinkSettings,
+          ),
+          headers: const {devToolsRequestHeader: '1'},
+        );
+        final response = await ServerApi.handle(
+          request,
+          extensionsManager: ExtensionsManager(),
+          deeplinkManager: FakeDeeplinkManager(),
+        );
+        expect(response.statusCode, HttpStatus.badRequest);
+        final body = await response.readAsString();
+        expect(body, contains(DeeplinkApi.androidAppLinkSettings));
+        expect(body, isNot(contains(DeeplinkApi.androidBuildVariants)));
+      },
+    );
+
+    test(
+      'handle deeplink api ${DeeplinkApi.androidBuildVariants} returns server '
+      'error for invalid rootPath',
+      () async {
+        final request = Request(
+          'post',
+          Uri(
+            scheme: 'https',
+            host: 'localhost',
+            path: DeeplinkApi.androidBuildVariants,
+            queryParameters: const <String, String>{
+              DeeplinkApi.deeplinkRootPathPropertyName: 'relative/path',
+            },
+          ),
+          headers: const {devToolsRequestHeader: '1'},
+        );
+        final response = await ServerApi.handle(
+          request,
+          extensionsManager: ExtensionsManager(),
+          deeplinkManager: DeeplinkManager(),
+        );
+        expect(response.statusCode, HttpStatus.internalServerError);
+        expect(
+          await response.readAsString(),
+          contains('Invalid project root path'),
+        );
+      },
+    );
+
     test('handle deeplink api ${DeeplinkApi.iosBuildOptions}', () async {
       const expectedRootPath = '/abc';
       const someMessage = 'some message';

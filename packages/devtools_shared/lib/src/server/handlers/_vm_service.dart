@@ -7,19 +7,6 @@ part of '../server_api.dart';
 /// A namespace for VM service related server request handlers.
 @visibleForTesting
 extension VmServiceHandler on Never {
-  /// File name of a Dart or Flutter package manifest.
-  static const _pubspecYamlFileName = 'pubspec.yaml';
-
-  /// Name of the Dart tooling metadata directory in a package root.
-  static const _dartToolDirName = '.dart_tool';
-
-  /// File name of the package configuration file inside [_dartToolDirName].
-  static const _packageConfigJsonFileName = 'package_config.json';
-
-  /// Environment variables holding the user's home directory on POSIX (`HOME`)
-  /// and Windows (`USERPROFILE`).
-  static const _homeEnvVarKeys = ['HOME', 'USERPROFILE'];
-
   /// Stores the calculated package roots for VM service connections that are
   /// initiated in [handleNotifyForVmServiceConnection].
   ///
@@ -80,103 +67,19 @@ extension VmServiceHandler on Never {
       );
     }
 
-    final dirPath = p.normalize(rootPackageUri.toFilePath());
-    final dir = Directory(dirPath);
-    if (!dir.existsSync()) {
+    final (:resolvedPath, :error) = validateLocalPackageDirectory(
+      rootPackageUri.toFilePath(),
+      allowPackageConfigOnly: true,
+      environment: environment,
+    );
+    if (resolvedPath == null) {
       return (
         resolvedUri: null,
-        error:
-            'Invalid package root URI ($rootPackageUri): directory does not '
-            'exist.',
+        error: 'Invalid package root URI ($rootPackageUri): $error',
       );
     }
 
-    final String resolvedDirPath;
-    try {
-      resolvedDirPath = p.normalize(dir.resolveSymbolicLinksSync());
-    } on FileSystemException catch (e) {
-      return (
-        resolvedUri: null,
-        error:
-            'Invalid package root URI ($rootPackageUri): failed to resolve '
-            'symbolic links ($e).',
-      );
-    }
-
-    final resolvedUri = Uri.file(resolvedDirPath);
-    if (!isValidLocalFileUri(resolvedUri)) {
-      return (
-        resolvedUri: null,
-        error:
-            'Invalid package root URI ($rootPackageUri): '
-            '$invalidLocalFileUriMessage',
-      );
-    }
-
-    if (p.equals(resolvedDirPath, p.rootPrefix(resolvedDirPath))) {
-      return (
-        resolvedUri: null,
-        error:
-            'Invalid package root URI ($rootPackageUri): cannot be the '
-            'filesystem root.',
-      );
-    }
-
-    if (_isUserHomeOrAncestorDirectory(
-      resolvedDirPath,
-      environment: environment ?? Platform.environment,
-    )) {
-      return (
-        resolvedUri: null,
-        error:
-            'Invalid package root URI ($rootPackageUri): cannot be the user '
-            'home directory or an ancestor of it.',
-      );
-    }
-
-    final hasPubspec = File(
-      p.join(resolvedDirPath, _pubspecYamlFileName),
-    ).existsSync();
-    final hasPackageConfig = File(
-      p.join(resolvedDirPath, _dartToolDirName, _packageConfigJsonFileName),
-    ).existsSync();
-    if (!hasPubspec && !hasPackageConfig) {
-      return (
-        resolvedUri: null,
-        error:
-            'Invalid package root URI ($rootPackageUri): directory does not '
-            'contain $_pubspecYamlFileName or '
-            '$_dartToolDirName/$_packageConfigJsonFileName.',
-      );
-    }
-
-    return (resolvedUri: resolvedUri, error: null);
-  }
-
-  /// Returns whether [resolvedDirPath] matches or is an ancestor of the
-  /// current user's home directory from `HOME` or `USERPROFILE`.
-  static bool _isUserHomeOrAncestorDirectory(
-    String resolvedDirPath, {
-    required Map<String, String> environment,
-  }) {
-    for (final envKey in _homeEnvVarKeys) {
-      final homePath = environment[envKey];
-      if (homePath == null || homePath.isEmpty) continue;
-      final normalizedHome = p.normalize(homePath);
-      String resolvedHome;
-      try {
-        resolvedHome = p.normalize(
-          Directory(normalizedHome).resolveSymbolicLinksSync(),
-        );
-      } on FileSystemException {
-        resolvedHome = normalizedHome;
-      }
-      if (p.equals(resolvedDirPath, resolvedHome) ||
-          p.isWithin(resolvedDirPath, resolvedHome)) {
-        return true;
-      }
-    }
-    return false;
+    return (resolvedUri: Uri.file(resolvedPath), error: null);
   }
 
   /// Handles an [apiNotifyForVmServiceConnection] request notifying the
