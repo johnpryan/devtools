@@ -5,6 +5,7 @@
 import 'dart:io';
 
 import 'package:collection/collection.dart';
+import 'package:devtools_shared/src/deeplink/_flutter_command.dart';
 import 'package:devtools_shared/src/deeplink/deeplink_manager.dart';
 import 'package:path/path.dart' as path;
 import 'package:test/test.dart';
@@ -963,6 +964,23 @@ Running Gradle task 'printBuildVariants'...                        10.4s
         expect(environment[key], value, reason: key);
       }
     });
+    test(
+      'merges extraEnvironment while preserving IDE and analytics overrides',
+      () {
+        final environment = manager.buildEnvironment(
+          ide: 'vscode',
+          suppressAnalytics: true,
+          extraEnvironment: <String, String>{
+            'FLUTTER_ROOT': r'C:\sdks\flutter',
+            DashEnvVar.tool.name: 'other-tool',
+            DashEnvVar.suppressAnalytics.name: 'false',
+          },
+        );
+        expect(environment['FLUTTER_ROOT'], r'C:\sdks\flutter');
+        expect(environment[DashEnvVar.tool.name], DashTool.vscodePlugins.label);
+        expect(environment[DashEnvVar.suppressAnalytics.name], 'true');
+      },
+    );
   });
 }
 
@@ -971,7 +989,11 @@ class StubbedDeeplinkManager extends DeeplinkManager {
   String mockedFlutterBinary = 'somebinary';
 
   @override
-  String getFlutterBinary() => mockedFlutterBinary;
+  FlutterCommand buildFlutterCommand(List<String> flutterArguments) => (
+    executable: mockedFlutterBinary,
+    arguments: flutterArguments,
+    extraEnvironment: const <String, String>{},
+  );
 
   @override
   Future<ProcessResult> runProcess(
@@ -980,6 +1002,7 @@ class StubbedDeeplinkManager extends DeeplinkManager {
     required String workingDirectory,
     required String? ide,
     required bool suppressAnalytics,
+    Map<String, String>? extraEnvironment,
   }) async {
     if (expectedCommands.isNotEmpty) {
       final expectedCommand = expectedCommands.removeAt(0);

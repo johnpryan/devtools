@@ -10,6 +10,7 @@ import 'package:path/path.dart' as path;
 import 'package:unified_analytics/unified_analytics.dart';
 
 import '../utils/io_file_utils.dart';
+import '_flutter_command.dart' as flutter_command;
 
 /// Manages invoking Flutter CLI deep link analysis commands for Android and iOS
 /// projects.
@@ -151,6 +152,8 @@ class DeeplinkManager {
   /// result saved in /path/to/json/file.json
   static final _outputFilePathRegex = RegExp(r'result saved in (.+\.json)\s*$');
 
+  /// Runs [executable] with [arguments] in [workingDirectory] using an
+  /// environment built via [buildEnvironment].
   @visibleForTesting
   Future<ProcessResult> runProcess(
     String executable, {
@@ -158,6 +161,7 @@ class DeeplinkManager {
     required String workingDirectory,
     required String? ide,
     required bool suppressAnalytics,
+    Map<String, String>? extraEnvironment,
   }) {
     return Process.run(
       executable,
@@ -166,6 +170,7 @@ class DeeplinkManager {
       environment: buildEnvironment(
         ide: ide,
         suppressAnalytics: suppressAnalytics,
+        extraEnvironment: extraEnvironment,
       ),
     );
   }
@@ -182,12 +187,16 @@ class DeeplinkManager {
   /// `getEnvironment()` alone would let an inherited
   /// `DASH__SUPPRESS_ANALYTICS=false` (which `dart` sets for the processes it
   /// starts) win over it.
+  ///
+  /// Optional [extraEnvironment] entries (such as `FLUTTER_ROOT`) are merged
+  /// before applying IDE and analytics overrides.
   // TODO(https://github.com/dart-lang/tools/issues/2803): Pass the IDE as a
   // `fallbackRootTool` to `getEnvironment()` once it supports one.
   @visibleForTesting
   Map<String, String> buildEnvironment({
     required String? ide,
     required bool suppressAnalytics,
+    Map<String, String>? extraEnvironment,
   }) {
     final ideTool = ide == null ? null : _ideToDashTool[ide.toLowerCase()];
     return {
@@ -195,37 +204,17 @@ class DeeplinkManager {
         currentTool: DashTool.devtools,
         suppressAnalytics: suppressAnalytics,
       ),
+      ...?extraEnvironment,
       if (ideTool != null) DashEnvVar.tool.name: ideTool.label,
       if (suppressAnalytics) DashEnvVar.suppressAnalytics.name: 'true',
     };
   }
 
+  /// Builds the Flutter CLI command to run for [flutterArguments].
   @visibleForTesting
-  String getFlutterBinary() {
-    // FLUTTER_ROOT can be set by Dart-Code VSCode extension or dart shell
-    // script shipped with flutter sdk.
-    var flutterRoot = Platform.environment['FLUTTER_ROOT'];
-    if (flutterRoot == null) {
-      // Attempt to find flutter root from dart binary path.
-      final dartPathSegments = path.split(Platform.resolvedExecutable);
-      final flutterFolderSegmentIndex = dartPathSegments.lastIndexOf('flutter');
-      if (flutterFolderSegmentIndex != -1 &&
-          dartPathSegments[flutterFolderSegmentIndex + 1] == 'bin') {
-        flutterRoot = path.joinAll(
-          dartPathSegments.sublist(0, flutterFolderSegmentIndex + 1),
-        );
-      }
-    }
-    if (flutterRoot == null) {
-      // Fallback to use flutter from PATH.
-      return Platform.isWindows ? 'flutter.bat' : 'flutter';
-    }
-    return path.join(
-      flutterRoot,
-      'bin',
-      Platform.isWindows ? 'flutter.bat' : 'flutter',
-    );
-  }
+  flutter_command.FlutterCommand buildFlutterCommand(
+    List<String> flutterArguments,
+  ) => flutter_command.buildFlutterCommand(flutterArguments);
 
   /// Runs a Flutter CLI command and returns the first capture group from the
   /// last line of stdout matching [outputMatcher].
@@ -236,13 +225,16 @@ class DeeplinkManager {
     String? ide,
     bool suppressAnalytics = false,
   }) async {
-    final flutterPath = getFlutterBinary();
+    final command = buildFlutterCommand(arguments);
     final result = await runProcess(
-      flutterPath,
-      arguments: arguments,
+      command.executable,
+      arguments: command.arguments,
       workingDirectory: workingDirectory,
       ide: ide,
       suppressAnalytics: suppressAnalytics,
+      extraEnvironment: command.extraEnvironment.isEmpty
+          ? null
+          : command.extraEnvironment,
     );
     if (result.exitCode != 0) {
       throw _FlutterProcessError(

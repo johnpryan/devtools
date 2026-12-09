@@ -16,6 +16,10 @@ found in the LICENSE file or at https://developers.google.com/open-source/licens
   the last matching stdout line.
 * Report the correct request name (`api/androidAppLinkSettings`) when required
   query parameters are missing in the Android app link settings handler.
+* Invoke `dart.exe` with `flutter_tools.snapshot` directly instead of
+  `flutter.bat` on Windows in `DeeplinkManager` when a Flutter SDK root can be
+  resolved, and fix a bounds check when resolving the Flutter root from
+  `Platform.resolvedExecutable`.
 
 # 15.0.0
 
